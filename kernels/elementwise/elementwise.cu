@@ -1,4 +1,3 @@
-#include <algorithm>
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
@@ -8,29 +7,30 @@
 #include <stdlib.h>
 #include <torch/extension.h>
 #include <torch/types.h>
+
+#include <algorithm>
 #include <vector>
 
 #define WARP_SIZE 32
-#define INT4(value) (reinterpret_cast<int4 *>(&(value))[0])
-#define FLOAT4(value) (reinterpret_cast<float4 *>(&(value))[0])
-#define HALF2(value) (reinterpret_cast<half2 *>(&(value))[0])
-#define BFLOAT2(value) (reinterpret_cast<__nv_bfloat162 *>(&(value))[0])
-#define LDST128BITS(value) (reinterpret_cast<float4 *>(&(value))[0])
+#define INT4(value) (reinterpret_cast<int4*>(&(value))[0])
+#define FLOAT4(value) (reinterpret_cast<float4*>(&(value))[0])
+#define HALF2(value) (reinterpret_cast<half2*>(&(value))[0])
+#define BFLOAT2(value) (reinterpret_cast<__nv_bfloat162*>(&(value))[0])
+#define LDST128BITS(value) (reinterpret_cast<float4*>(&(value))[0])
 
 // FP32
 // ElementWise Add grid(N/256),
 // block(256) a: Nx1, b: Nx1, c: Nx1, c = elementwise_add(a, b)
-__global__ void elementwise_add_f32_kernel(float *a, float *b, float *c,
+__global__ void elementwise_add_f32_kernel(float* a, float* b, float* c,
                                            int N) {
   int idx = blockIdx.x * blockDim.x + threadIdx.x;
-  if (idx < N)
-    c[idx] = a[idx] + b[idx];
+  if (idx < N) c[idx] = a[idx] + b[idx];
 }
 
 // ElementWise Add + Vec4
 // grid(N/256), block(256/4)
 // a: Nx1, b: Nx1, c: Nx1, c = elementwise_add(a, b)
-__global__ void elementwise_add_f32x4_kernel(float *a, float *b, float *c,
+__global__ void elementwise_add_f32x4_kernel(float* a, float* b, float* c,
                                              int N) {
   int idx = 4 * (blockIdx.x * blockDim.x + threadIdx.x);
   if (idx < N) {
@@ -48,14 +48,13 @@ __global__ void elementwise_add_f32x4_kernel(float *a, float *b, float *c,
 // FP16
 // ElementWise Add grid(N/256),
 // block(256) a: Nx1, b: Nx1, c: Nx1, c = elementwise_add(a, b)
-__global__ void elementwise_add_f16_kernel(half *a, half *b, half *c, int N) {
+__global__ void elementwise_add_f16_kernel(half* a, half* b, half* c, int N) {
   int idx = blockIdx.x * blockDim.x + threadIdx.x;
-  if (idx < N)
-    c[idx] = __hadd(a[idx], b[idx]);
+  if (idx < N) c[idx] = __hadd(a[idx], b[idx]);
 }
 
 // a: Nx1, b: Nx1, c: Nx1, c = elementwise_add(a, b)
-__global__ void elementwise_add_f16x2_kernel(half *a, half *b, half *c, int N) {
+__global__ void elementwise_add_f16x2_kernel(half* a, half* b, half* c, int N) {
   int idx = 2 * (blockIdx.x * blockDim.x + threadIdx.x);
   if (idx < N) {
     half2 reg_a = HALF2(a[idx]);
@@ -67,7 +66,7 @@ __global__ void elementwise_add_f16x2_kernel(half *a, half *b, half *c, int N) {
   }
 }
 
-__global__ void elementwise_add_f16x8_kernel(half *a, half *b, half *c, int N) {
+__global__ void elementwise_add_f16x8_kernel(half* a, half* b, half* c, int N) {
   int idx = 8 * (blockIdx.x * blockDim.x + threadIdx.x);
   half2 reg_a_0 = HALF2(a[idx + 0]);
   half2 reg_a_1 = HALF2(a[idx + 2]);
@@ -100,14 +99,14 @@ __global__ void elementwise_add_f16x8_kernel(half *a, half *b, half *c, int N) {
   }
 }
 
-__global__ void elementwise_add_f16x8_pack_kernel(half *a, half *b, half *c,
+__global__ void elementwise_add_f16x8_pack_kernel(half* a, half* b, half* c,
                                                   int N) {
   int idx = 8 * (blockIdx.x * blockDim.x + threadIdx.x);
   // temporary register(memory), .local space in ptx, addressable
-  half pack_a[8], pack_b[8], pack_c[8]; // 8x16 bits=128 bits.
+  half pack_a[8], pack_b[8], pack_c[8];  // 8x16 bits=128 bits.
   // reinterpret as float4 and load 128 bits in 1 memory issue.
-  LDST128BITS(pack_a[0]) = LDST128BITS(a[idx]); // load 128 bits
-  LDST128BITS(pack_b[0]) = LDST128BITS(b[idx]); // load 128 bits
+  LDST128BITS(pack_a[0]) = LDST128BITS(a[idx]);  // load 128 bits
+  LDST128BITS(pack_b[0]) = LDST128BITS(b[idx]);  // load 128 bits
 
 #pragma unroll
   for (int i = 0; i < 8; i += 2) {
@@ -125,13 +124,13 @@ __global__ void elementwise_add_f16x8_pack_kernel(half *a, half *b, half *c,
 }
 
 #define STRINGFY(str) #str
-#define TORCH_BINDING_COMMON_EXTENSION(func)                                   \
+#define TORCH_BINDING_COMMON_EXTENSION(func) \
   m.def(STRINGFY(func), &func, STRINGFY(func));
 
-#define CHECK_TORCH_TENSOR_DTYPE(T, th_type)                                   \
-  if (((T).options().dtype() != (th_type))) {                                  \
-    std::cout << "Tensor Info:" << (T).options() << std::endl;                 \
-    throw std::runtime_error("values must be " #th_type);                      \
+#define CHECK_TORCH_TENSOR_DTYPE(T, th_type)                   \
+  if (((T).options().dtype() != (th_type))) {                  \
+    std::cout << "Tensor Info:" << (T).options() << std::endl; \
+    throw std::runtime_error("values must be " #th_type);      \
   }
 
 #define TORCH_BINDING_ELEM_ADD(packed_type, th_type, element_type, n_elements) \
@@ -149,9 +148,9 @@ __global__ void elementwise_add_f16x8_pack_kernel(half *a, half *b, half *c,
       dim3 block(256 / (n_elements));                                          \
       dim3 grid((N + 256 - 1) / 256);                                          \
       elementwise_add_##packed_type##_kernel<<<grid, block>>>(                 \
-          reinterpret_cast<element_type *>(a.data_ptr()),                      \
-          reinterpret_cast<element_type *>(b.data_ptr()),                      \
-          reinterpret_cast<element_type *>(c.data_ptr()), N);                  \
+          reinterpret_cast<element_type*>(a.data_ptr()),                       \
+          reinterpret_cast<element_type*>(b.data_ptr()),                       \
+          reinterpret_cast<element_type*>(c.data_ptr()), N);                   \
     } else {                                                                   \
       const int S = a.size(0);                                                 \
       const int K = a.size(1);                                                 \
@@ -160,9 +159,9 @@ __global__ void elementwise_add_f16x8_pack_kernel(half *a, half *b, half *c,
         dim3 block(K / (n_elements));                                          \
         dim3 grid(S);                                                          \
         elementwise_add_##packed_type##_kernel<<<grid, block>>>(               \
-            reinterpret_cast<element_type *>(a.data_ptr()),                    \
-            reinterpret_cast<element_type *>(b.data_ptr()),                    \
-            reinterpret_cast<element_type *>(c.data_ptr()), N);                \
+            reinterpret_cast<element_type*>(a.data_ptr()),                     \
+            reinterpret_cast<element_type*>(b.data_ptr()),                     \
+            reinterpret_cast<element_type*>(c.data_ptr()), N);                 \
       } else {                                                                 \
         int N = 1;                                                             \
         for (int i = 0; i < ndim; ++i) {                                       \
@@ -171,9 +170,9 @@ __global__ void elementwise_add_f16x8_pack_kernel(half *a, half *b, half *c,
         dim3 block(256 / (n_elements));                                        \
         dim3 grid((N + 256 - 1) / 256);                                        \
         elementwise_add_##packed_type##_kernel<<<grid, block>>>(               \
-            reinterpret_cast<element_type *>(a.data_ptr()),                    \
-            reinterpret_cast<element_type *>(b.data_ptr()),                    \
-            reinterpret_cast<element_type *>(c.data_ptr()), N);                \
+            reinterpret_cast<element_type*>(a.data_ptr()),                     \
+            reinterpret_cast<element_type*>(b.data_ptr()),                     \
+            reinterpret_cast<element_type*>(c.data_ptr()), N);                 \
       }                                                                        \
     }                                                                          \
   }
